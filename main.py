@@ -1,21 +1,24 @@
 import tkinter as tk
 from tkinter import ttk, messagebox
-from fractions import Fraction
-import itertools
+import json
+import os
 
 N = 15
 DEFAULT_NAMES = [chr(ord('A') + i) for i in range(N)]
+MAX_STEPS = 3
+CONFIG_FILE = "config.json"  # 保存配置的文件名
 
 class App:
     def __init__(self, root):
         self.root = root
-        self.root.title("最优兑换计算器（15项，环上限3）")
+        self.root.title("最优兑换计算器（15项，最多3步）")
         self.names = DEFAULT_NAMES[:]
-        self.ratios = {}          # (i,j) -> Fraction
-        self.visible = [True] * N # 是否显示
-        self.edge_rows = []       # 每行: (from_var, to_var, ratio_var, frame)
-
+        self.visible = [True] * N
+        self.edge_rows = []
+        
         self.build_ui()
+        self.load_config()  # 启动时读取上次的记录
+        self.root.protocol("WM_DELETE_WINDOW", self.on_close)  # 绑定关闭事件
 
     # ---------- UI ----------
     def build_ui(self):
@@ -40,8 +43,7 @@ class App:
         ttk.Button(top, text="重命名各项", command=self.rename_dialog).grid(row=0, column=7, padx=4)
         ttk.Button(top, text="隐藏/显示项", command=self.visibility_dialog).grid(row=0, column=8, padx=4)
 
-        # 边输入区（可滚动）
-        mid = ttk.LabelFrame(self.root, text="兑换比例输入（只填关心的边，未填=不可兑）", padding=6)
+        mid = ttk.LabelFrame(self.root, text="兑换比例输入（只填关心的边，未填=不可兑；格式 88:1 代表 88个换1个）", padding=6)
         mid.pack(fill="both", expand=True, padx=8, pady=4)
 
         canvas = tk.Canvas(mid, height=260)
@@ -55,16 +57,12 @@ class App:
 
         ttk.Button(mid, text="+ 添加兑换对", command=self.add_edge_row).pack(pady=4)
 
-        # 输出区
         out = ttk.LabelFrame(self.root, text="结果", padding=6)
         out.pack(fill="both", expand=True, padx=8, pady=4)
         self.output = tk.Text(out, height=12, wrap="word")
         self.output.pack(fill="both", expand=True)
 
         self.refresh_combos()
-        # 默认加几行示例
-        for _ in range(5):
-            self.add_edge_row()
 
     def refresh_combos(self):
         vals = [self.names[i] for i in range(N) if self.visible[i]]
@@ -72,27 +70,25 @@ class App:
             cb["values"] = vals
             if cb.get() not in vals and vals:
                 cb.set(vals[0])
-        # 边行下拉也刷新
         for f, t, r, fr in self.edge_rows:
-            for cb, var in ((f, None), (t, None)):
+            for cb in (f, t):
                 cb["values"] = vals
                 if cb.get() not in vals and vals:
                     cb.set(vals[0])
 
-    def add_edge_row(self):
+    def add_edge_row(self, fn="", tn="", ratio=""):
         fr = ttk.Frame(self.edge_frame)
         fr.pack(fill="x", pady=1)
         vals = [self.names[i] for i in range(N) if self.visible[i]]
         f = ttk.Combobox(fr, width=6, values=vals, state="readonly")
-        f.set(vals[0] if vals else "")
+        f.set(fn if fn else (vals[0] if vals else ""))
         t = ttk.Combobox(fr, width=6, values=vals, state="readonly")
-        t.set(vals[1] if len(vals) > 1 else (vals[0] if vals else ""))
-        r = tk.StringVar()
-        ttk.Label(fr, text=":").pack(side="left")
+        t.set(tn if tn else (vals[1] if len(vals) > 1 else (vals[0] if vals else "")))
+        r = tk.StringVar(value=ratio)
         f.pack(side="left", padx=2)
         ttk.Label(fr, text="→").pack(side="left")
         t.pack(side="left", padx=2)
-        ttk.Label(fr, text="比例 如 15:20").pack(side="left")
+        ttk.Label(fr, text="比例").pack(side="left")
         ttk.Entry(fr, textvariable=r, width=12).pack(side="left", padx=2)
         ttk.Button(fr, text="删除", command=lambda: self.remove_edge_row(fr)).pack(side="left", padx=2)
         self.edge_rows.append((f, t, r, fr))
@@ -134,7 +130,58 @@ class App:
             win.destroy()
         ttk.Button(win, text="确定", command=ok).grid(row=(N+2)//3, column=0, columnspan=3, pady=6)
 
-    # ---------- 解析比例 ----------
+    # ---------- 配置保存与读取 ----------
+    def on_close(self):
+        config = {
+            "names": self.names,
+            "visible": self.visible,
+            "start": self.start_var.get(),
+            "target": self.target_var.get(),
+            "qty": self.qty_var.get(),
+            "edges": []
+        }
+        for f, t, r, fr in self.edge_rows:
+            fn, tn, rs = f.get(), t.get(), r.get().strip()
+            if rs:  # 只保存填了比例的
+                config["edges"].append({"from": fn, "to": tn, "ratio": rs})
+        
+        try:
+            with open(CONFIG_FILE, "w", encoding="utf-8") as f:
+                json.dump(config, f, ensure_ascii=False, indent=4)
+        except Exception as e:
+            messagebox.showerror("保存失败", f"无法保存配置：{e}")
+            
+        self.root.destroy()
+
+    def load_config(self):
+        if os.path.exists(CONFIG_FILE):
+            try:
+                with open(CONFIG_FILE, "r", encoding="utf-8") as f:
+                    config = json.load(f)
+                
+                self.names = config.get("names", DEFAULT_NAMES[:])
+                self.visible = config.get("visible", [True] * N)
+                self.start_var.set(config.get("start", self.names[0]))
+                self.target_var.set(config.get("target", self.names[3] if N > 3 else self.names[0]))
+                self.qty_var.set(config.get("qty", "55"))
+                
+                self.refresh_combos()
+                
+                for edge in config.get("edges", []):
+                    self.add_edge_row(edge["from"], edge["to"], edge["ratio"])
+                    
+                if not self.edge_rows:
+                    for _ in range(5):
+                        self.add_edge_row()
+            except Exception as e:
+                print("读取配置失败:", e)
+                for _ in range(5):
+                    self.add_edge_row()
+        else:
+            for _ in range(5):
+                self.add_edge_row()
+
+    # ---------- 求解 ----------
     def parse_ratios(self):
         name_to_idx = {self.names[i]: i for i in range(N)}
         ratios = {}
@@ -150,12 +197,12 @@ class App:
                 if a <= 0 or b <= 0:
                     raise ValueError
             except Exception:
-                messagebox.showerror("比例格式错误", f"无法解析比例：{rs}（应为 15:20 形式）")
+                messagebox.showerror("比例格式错误", f"无法解析比例：{rs}（应为 88:1 形式）")
                 return None
-            ratios[(name_to_idx[fn], name_to_idx[tn])] = a / b
+            # 公式：右侧数字 ÷ 左侧数字。即 88:1 意思是 88个换1个
+            ratios[(name_to_idx[fn], name_to_idx[tn])] = b / a
         return ratios
 
-    # ---------- 求解 ----------
     def solve(self):
         self.output.delete("1.0", "end")
         name_to_idx = {self.names[i]: i for i in range(N)}
@@ -179,84 +226,39 @@ class App:
             self.output.insert("end", "没有可用的兑换对，请先添加比例。\n")
             return
 
-        # 邻接表
         adj = {i: [] for i in range(N)}
         for (u, v), r in ratios.items():
             adj[u].append((v, r))
 
-        MAX_VISIT = 3
         best = {"qty": -1.0, "path": None}
-        visit = [0] * N
         path = []
 
-        def dfs(u, cur):
+        def dfs(u, cur, steps):
             if u == t and (best["path"] is None or cur > best["qty"]):
                 best["qty"] = cur
                 best["path"] = path[:]
+            if steps == MAX_STEPS:
+                return
             for v, r in adj[u]:
-                if visit[v] >= MAX_VISIT:
-                    continue
-                visit[v] += 1
                 path.append((u, v, r))
-                dfs(v, cur * r)
+                dfs(v, cur * r, steps + 1)
                 path.pop()
-                visit[v] -= 1
 
-        visit[s] = 1
-        dfs(s, qty)
+        dfs(s, qty, 0)
 
         if best["path"] is None:
-            self.output.insert("end", f"无法从 {s_name} 兑换到 {t_name}（在每项最多经过 {MAX_VISIT} 次的约束下）。\n")
+            self.output.insert("end", f"在最多 {MAX_STEPS} 步内，无法从 {s_name} 兑换到 {t_name}。\n")
             return
 
-        # 输出
-        self.output.insert("end", f"最优路径（每项最多经过 {MAX_VISIT} 次）：\n")
+        self.output.insert("end", f"最优路径（最多 {MAX_STEPS} 步）：\n")
         cur = qty
         seq = [s_name]
         for u, v, r in best["path"]:
-            self.output.insert("end", f"  {self.names[u]} → {self.names[v]}  比例 {r:.6g}  当前 {cur:.6g} {self.names[u]}\n")
+            self.output.insert("end", f"  {self.names[u]} → {self.names[v]}  比例 1:{1/r:.6g}  当前 {cur:.6g} {self.names[u]}\n")
             cur *= r
             seq.append(self.names[v])
         self.output.insert("end", "\n路径：" + " → ".join(seq) + "\n")
         self.output.insert("end", f"最终得到 {best['qty']:.6g} {t_name}\n")
-
-        # 套利环提示（仅提示，不改变结果）
-        self.detect_cycles(adj, s, t)
-
-
-    def detect_cycles(self, adj, s, t):
-        # 简单检测：在最优路径约束外，提示是否存在正收益环（DFS 找环，节点数<=15）
-        cycles = []
-        N_ = N
-        def dfs_cycle(start, u, prod, visited, path):
-            if len(cycles) > 20:
-                return
-            for v, r in adj[u]:
-                if v == start and len(path) >= 1:
-                    p = prod * r
-                    if p > 1 + 1e-12:
-                        cycles.append((path[:] + [(u, v, r)], p))
-                elif v not in visited:
-                    visited.add(v)
-                    dfs_cycle(start, v, prod * r, visited, path + [(u, v, r)])
-                    visited.remove(v)
-        for st in range(N_):
-            dfs_cycle(st, st, 1.0, {st}, [])
-        if cycles:
-            self.output.insert("end", "\n提示：检测到以下正收益环（乘积>1），若不受‘每项最多3次’限制可无限兑换：\n")
-            seen = set()
-            cnt = 0
-            for path, p in cycles:
-                key = tuple(sorted(set((u, v) for u, v, _ in path)))
-                if key in seen:
-                    continue
-                seen.add(key)
-                seq = " → ".join(self.names[u] for u, v, _ in path) + f" → {self.names[path[-1][1]]}"
-                self.output.insert("end", f"  {seq}  乘积≈{p:.6g}\n")
-                cnt += 1
-                if cnt >= 8:
-                    break
-
 
 if __name__ == "__main__":
     root = tk.Tk()
